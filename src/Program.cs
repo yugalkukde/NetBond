@@ -68,6 +68,8 @@ namespace NetBond
             Console.WriteLine("      --port N                 listen port (default 1080)");
             Console.WriteLine("      --system-proxy           also set the Windows system proxy while running");
             Console.WriteLine("      --allow-vpn-bypass       force traffic out of the adapters even when a VPN would carry it");
+            Console.WriteLine("      --no-auto-suspend        keep running even when only one connection is up (default: pause until 2+)");
+            Console.WriteLine("      --replace                if NetBond is already running, stop it and start this one without asking");
             Console.WriteLine("      --verbose                log every connection");
             Console.WriteLine("  NetBondCli.exe adapters      list adapters and why each is used or skipped");
             Console.WriteLine("  NetBondCli.exe calibrate     measure real speed of each adapter and save weights");
@@ -83,6 +85,8 @@ namespace NetBond
             Config cfg = Config.Load();
             bool? pref = SystemProxy.GetPreference();
             systemProxy = pref.HasValue ? pref.Value : cfg.SystemProxy;
+            bool? susp = SystemProxy.GetBoolPref("AutoSuspend");   // the tray toggle wins over config.ini
+            if (susp.HasValue) cfg.AutoSuspend = susp.Value;
             for (int i = 0; i < opts.Count; i++)
             {
                 string o = opts[i].ToLowerInvariant();
@@ -94,18 +98,18 @@ namespace NetBond
                 }
                 else if (o == "--system-proxy") systemProxy = true;
                 else if (o == "--allow-vpn-bypass") cfg.VpnGuard = false;
+                else if (o == "--no-auto-suspend") cfg.AutoSuspend = false;
                 else if (o == "--verbose") Log.Verbose = true;
+                else if (o == "--replace") { }   // handled before start-up (Instance.Acquire)
                 else throw new ArgumentException("unknown option " + opts[i]);
             }
             return cfg;
         }
 
-        static Mutex TakeInstanceLock()
+        static bool HasFlag(List<string> opts, string flag)
         {
-            bool created;
-            Mutex m = new Mutex(true, "Local\\NetBond.Instance", out created);
-            if (!created) { m.Dispose(); return null; }
-            return m;
+            foreach (string o in opts) if (string.Equals(o, flag, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
         }
 
         static int RunTray(List<string> opts)
@@ -113,12 +117,13 @@ namespace NetBond
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Interop.EnableDpiAwareness();
-            Mutex lk = TakeInstanceLock();
-            if (lk == null) { MessageBox.Show("NetBond is already running (look in the system tray).", "NetBond"); return 2; }
+            bool wantProxy;
+            Config cfg = LoadConfig(opts, out wantProxy);   // validate the options BEFORE stopping anything
+            Mutex lk = Instance.Acquire(true, HasFlag(opts, "--replace"));
+            if (lk == null) return 2;
+            Instance.StartQuitListener(delegate { Instance.QuitRequested = true; });
             try
             {
-                bool wantProxy;
-                Config cfg = LoadConfig(opts, out wantProxy);
                 Core core = new Core(cfg);
                 try { core.Start(wantProxy, true); }
                 catch (Exception ex)
@@ -139,10 +144,12 @@ namespace NetBond
 
         static int RunConsole(List<string> opts)
         {
-            Mutex lk = TakeInstanceLock();
-            if (lk == null) { Console.Error.WriteLine("NetBond is already running."); return 2; }
             bool wantProxy;
-            Config cfg = LoadConfig(opts, out wantProxy);
+            Config cfg = LoadConfig(opts, out wantProxy);   // validate the options BEFORE stopping anything
+            Mutex lk = Instance.Acquire(false, HasFlag(opts, "--replace"));
+            if (lk == null) return 2;
+            ManualResetEvent quit = new ManualResetEvent(false);
+            Instance.StartQuitListener(delegate { quit.Set(); });
             Core core = new Core(cfg);
             try { core.Start(wantProxy, true); }
             catch (Exception ex)
@@ -151,7 +158,6 @@ namespace NetBond
                 return 1;
             }
             current = core;
-            ManualResetEvent quit = new ManualResetEvent(false);
             Console.CancelKeyPress += delegate(object s, ConsoleCancelEventArgs e) { e.Cancel = true; quit.Set(); };
             AppDomain.CurrentDomain.ProcessExit += delegate { core.Stop(); };
             Console.WriteLine("Press Ctrl+C to stop.");

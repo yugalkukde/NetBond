@@ -91,9 +91,14 @@ namespace NetBond
                 conns += a.Active;
             }
             list.EndUpdate();
-            summary.Text = "Combined: down " + Util.Mbps(down) + " Mbps, up " + Util.Mbps(up) + " Mbps, " + conns +
-                           " open connections.   Proxy 127.0.0.1:" + core.Port +
-                           (core.SystemProxyActive ? "   (Windows system proxy: ON)" : "   (Windows system proxy: off)");
+            string px = core.SystemProxyActive ? "ON" : (core.SystemProxyWanted && core.Suspended ? "paused" : "off");
+            int usable = core.UsableCount();
+            summary.Text = (core.Suspended
+                               ? "SUSPENDED: only " + usable + " usable connection" + (usable == 1 ? "" : "s") +
+                                 ", resumes automatically when a second one is up.   "
+                               : "") +
+                           "Combined: down " + Util.Mbps(down) + " Mbps, up " + Util.Mbps(up) + " Mbps, " + conns +
+                           " open connections.   Proxy 127.0.0.1:" + core.Port + "   (Windows system proxy: " + px + ")";
         }
 
         protected override void Dispose(bool disposing)
@@ -107,8 +112,8 @@ namespace NetBond
     {
         readonly Core core;
         readonly NotifyIcon ni;
-        readonly ToolStripMenuItem miProxy, miAuto, miCal;
-        readonly System.Windows.Forms.Timer timer;
+        readonly ToolStripMenuItem miProxy, miAuto, miCal, miSuspend;
+        readonly System.Windows.Forms.Timer timer, quitTimer;
         StatusForm form;
         bool exiting;
 
@@ -129,6 +134,10 @@ namespace NetBond
             miProxy = new ToolStripMenuItem("Use as Windows system proxy");
             miProxy.Click += delegate { ToggleProxy(); };
             m.Items.Add(miProxy);
+
+            miSuspend = new ToolStripMenuItem("Auto-suspend when only one connection");
+            miSuspend.Click += delegate { ToggleAutoSuspend(); };
+            m.Items.Add(miSuspend);
 
             miAuto = new ToolStripMenuItem("Start with Windows");
             miAuto.Click += delegate { ToggleAutostart(); };
@@ -154,6 +163,12 @@ namespace NetBond
             timer.Interval = 2000;
             timer.Tick += delegate { UpdateTip(); };
             timer.Start();
+
+            // a newer NetBond asked this one to make room: exit cleanly (restores the Windows proxy)
+            quitTimer = new System.Windows.Forms.Timer();
+            quitTimer.Interval = 300;
+            quitTimer.Tick += delegate { if (Instance.QuitRequested && !exiting) { quitTimer.Stop(); ExitApp(); } };
+            quitTimer.Start();
             RefreshChecks();
             UpdateTip();
 
@@ -186,8 +201,22 @@ namespace NetBond
 
         void RefreshChecks()
         {
-            miProxy.Checked = core.SystemProxyActive;
+            miProxy.Checked = core.SystemProxyWanted;
+            miProxy.Text = "Use as Windows system proxy" + (core.SystemProxyWanted && core.Suspended ? " (paused)" : "");
+            miSuspend.Checked = core.Cfg.AutoSuspend;
             miAuto.Checked = Autostart.IsEnabled();
+        }
+
+        void ToggleAutoSuspend()
+        {
+            try
+            {
+                bool want = !core.Cfg.AutoSuspend;
+                core.SetAutoSuspend(want);
+                SystemProxy.SetBoolPref("AutoSuspend", want);
+            }
+            catch (Exception ex) { MessageBox.Show("Could not change auto-suspend: " + ex.Message, "NetBond"); }
+            RefreshChecks();
         }
 
         void UpdateTip()
@@ -200,7 +229,9 @@ namespace NetBond
                 down += a.DownBps;
                 up += a.UpBps;
             }
-            string t = "NetBond " + online + " adapters  D " + Util.Mbps(down) + " U " + Util.Mbps(up) + " Mbps";
+            string t = core.Suspended
+                ? "NetBond paused: waiting for a 2nd connection"
+                : "NetBond " + online + " adapters  D " + Util.Mbps(down) + " U " + Util.Mbps(up) + " Mbps";
             if (t.Length > 62) t = t.Substring(0, 62);
             ni.Text = t;
         }

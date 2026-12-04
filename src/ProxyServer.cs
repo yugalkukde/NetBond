@@ -283,7 +283,10 @@ namespace NetBond
         string StatusText()
         {
             StringBuilder sb = new StringBuilder();
-            sb.Append("NetBond proxy is running on 127.0.0.1:").Append(BoundPort).Append("\r\n\r\n");
+            sb.Append("NetBond proxy is running on 127.0.0.1:").Append(BoundPort).Append("\r\n");
+            sb.Append(router.Suspended
+                ? "Mode: SUSPENDED (fewer than 2 usable connections; traffic uses normal routing, resumes automatically)\r\n\r\n"
+                : "Mode: active\r\n\r\n");
             foreach (Adapter a in mgr.Snapshot)
             {
                 sb.Append(a.Name).Append("  ").Append(a.Address).Append("  ")

@@ -388,6 +388,29 @@ namespace NetBond
             core.Stop();
         }
 
+        static void TestFewLongConnections()
+        {
+            Console.WriteLine("[few long-lived connections with very different adapter speeds]");
+            EchoServer echo = new EchoServer();
+            Core core = MakeCore(null, Fake("Fast", "127.0.0.2", 1000), Fake("Slow", "127.0.0.3", 300));
+            List<Socket> open = new List<Socket>();
+            for (int i = 0; i < 2; i++)
+            {
+                int rep;
+                Socket s = Socks5(core.Port, "127.0.0.1", echo.Port, out rep);
+                if (s != null && EchoRoundTrip(s, "dl-" + i)) open.Add(s);
+            }
+            Check(open.Count == 2 && echo.Count("127.0.0.2") == 1 && echo.Count("127.0.0.3") == 1,
+                  "2 connections (like 2 downloads) use BOTH adapters, one each, even though one is 3x faster");
+            int rep2;
+            Socket third = Socks5(core.Port, "127.0.0.1", echo.Port, out rep2);
+            Check(third != null && EchoRoundTrip(third, "dl-2") && echo.Count("127.0.0.2") == 2, "the 3rd goes to the faster adapter");
+            if (third != null) open.Add(third);
+            foreach (Socket s in open) s.Close();
+            Check(WaitFor(() => AllIdle(core), 4000), "no leaked connections");
+            core.Stop();
+        }
+
         static void TestFailover()
         {
             Console.WriteLine("[fail-over]");
@@ -693,6 +716,119 @@ namespace NetBond
             }
         }
 
+        static string ScratchProxyServer()
+        {
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(SystemProxy.InetKey))
+                return k == null ? null : (string)k.GetValue("ProxyServer");
+        }
+
+        static void TestAutoSuspend()
+        {
+            Console.WriteLine("[auto-suspend with fewer than 2 connections / auto-resume (scratch registry keys only)]");
+            string oldInet = SystemProxy.InetKey, oldState = SystemProxy.StateKey;
+            bool oldNotify = SystemProxy.Notify;
+            SystemProxy.InetKey = @"Software\NetBondSelfTest\Inet";
+            SystemProxy.StateKey = @"Software\NetBondSelfTest\State";
+            SystemProxy.Notify = false;
+            try
+            {
+                Registry.CurrentUser.DeleteSubKeyTree(@"Software\NetBondSelfTest", false);
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(SystemProxy.InetKey))
+                {
+                    k.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
+                    k.SetValue("ProxyServer", "corp-proxy:8080", RegistryValueKind.String);
+                }
+                EchoServer echo = new EchoServer();
+                Adapter A = Fake("A", "127.0.0.2", 100), B = Fake("B", "127.0.0.3", 100);
+                Core core = MakeCore(null, A, B);
+                string ours = "127.0.0.1:" + core.Port;
+
+                core.SetSystemProxy(true);
+                core.EvaluateSuspension(true);
+                Check(!core.Suspended && core.SystemProxyActive && ScratchProxyServer() == ours, "2 connections: active, Windows proxy points at NetBond");
+
+                B.Present = false;                       // Ethernet unplugged
+                core.EvaluateSuspension(false);
+                Check(!core.Suspended && ScratchProxyServer() == ours, "first check with 1 connection does not suspend yet (debounce)");
+                core.EvaluateSuspension(false);
+                Check(core.Suspended && core.Router.Suspended, "second consecutive check suspends NetBond");
+                Check(!core.SystemProxyActive && ScratchProxyServer() == "corp-proxy:8080", "suspended: previous Windows proxy settings restored");
+                Check(core.SystemProxyWanted, "the user's 'use as system proxy' choice is remembered while suspended");
+
+                int rep;
+                Socket s = Socks5(core.Port, "127.0.0.1", echo.Port, out rep);
+                Check(s != null && EchoRoundTrip(s, "paused") && echo.Count("127.0.0.1") == 1 && echo.Count("127.0.0.2") == 0,
+                      "suspended: proxied traffic still works and uses normal routing, not an adapter");
+                Check(Thread.VolatileRead(ref A.Active) == 0 && core.Router.DirectActive == 1, "suspended: connection is accounted as direct");
+                if (s != null) s.Close();
+                Check(WaitFor(() => AllIdle(core), 4000), "no leaked connections while suspended");
+
+                // flapping: a blip of a 2nd connection must not resume
+                B.Present = true;
+                core.EvaluateSuspension(false);
+                B.Present = false;
+                core.EvaluateSuspension(false);
+                B.Present = true;
+                core.EvaluateSuspension(false);
+                Check(core.Suspended, "a flapping adapter does not toggle NetBond (votes reset)");
+                core.EvaluateSuspension(false);
+                Check(!core.Suspended && !core.Router.Suspended, "2nd connection stable for two checks: resumed");
+                Check(core.SystemProxyActive && ScratchProxyServer() == ours, "resumed: Windows proxy points at NetBond again");
+                s = Socks5(core.Port, "127.0.0.1", echo.Port, out rep);
+                bool viaAdapter = s != null && EchoRoundTrip(s, "resumed") && (echo.Count("127.0.0.2") + echo.Count("127.0.0.3")) == 1;
+                Check(viaAdapter, "resumed: traffic is bonded through an adapter again");
+                if (s != null) s.Close();
+                WaitFor(() => AllIdle(core), 4000);
+
+                // zero connections also suspends
+                A.Present = false; B.Present = false;
+                core.EvaluateSuspension(true);
+                Check(core.Suspended && ScratchProxyServer() == "corp-proxy:8080", "0 connections: suspended too");
+                A.Present = true; B.Present = true;
+                core.EvaluateSuspension(true);
+                Check(!core.Suspended && ScratchProxyServer() == ours, "back to 2: resumed");
+
+                // switching the system proxy off while suspended must stay off after resuming
+                B.Present = false;
+                core.EvaluateSuspension(true);
+                core.SetSystemProxy(false);
+                B.Present = true;
+                core.EvaluateSuspension(true);
+                Check(!core.Suspended && !core.SystemProxyActive && ScratchProxyServer() == "corp-proxy:8080",
+                      "proxy switched off while suspended stays off after resume");
+                core.SetSystemProxy(true);
+                Check(core.SystemProxyActive && ScratchProxyServer() == ours, "switching it back on works");
+
+                // auto-suspend toggle
+                B.Present = false;
+                core.EvaluateSuspension(true);
+                Check(core.Suspended, "1 connection: suspended");
+                core.SetAutoSuspend(false);
+                Check(!core.Suspended && core.SystemProxyActive, "turning auto-suspend OFF resumes immediately");
+                core.EvaluateSuspension(false);
+                core.EvaluateSuspension(false);
+                Check(!core.Suspended, "with auto-suspend off a single connection never suspends");
+                core.SetAutoSuspend(true);
+                Check(core.Suspended && ScratchProxyServer() == "corp-proxy:8080", "turning auto-suspend ON with 1 connection suspends immediately");
+
+                // shutdown while suspended must not touch the registry; shutdown while active must restore
+                core.Stop();
+                Check(ScratchProxyServer() == "corp-proxy:8080", "exit while suspended leaves the user's proxy settings alone");
+                core = MakeCore(null, A, B);
+                core.SetSystemProxy(true);
+                Check(ScratchProxyServer() == "127.0.0.1:" + core.Port, "fresh core enables the proxy");
+                core.Stop();
+                Check(ScratchProxyServer() == "corp-proxy:8080" && !SystemProxy.HasBackup(), "exit while active restores the previous Windows proxy");
+            }
+            finally
+            {
+                try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\NetBondSelfTest", false); } catch { }
+                SystemProxy.InetKey = oldInet;
+                SystemProxy.StateKey = oldState;
+                SystemProxy.Notify = oldNotify;
+            }
+        }
+
         static void TestGuardLogic()
         {
             Console.WriteLine("[VPN / LAN guard decisions]");
@@ -742,12 +878,14 @@ namespace NetBond
             Console.WriteLine();
             TestHelpers();
             TestWeightedBalance();
+            TestFewLongConnections();
             TestFailover();
             TestDomainAndPins();
             TestHttpForwarding();
             TestDataIntegrity();
             TestCalibration();
             TestSystemProxy();
+            TestAutoSuspend();
             TestGuardLogic();
             TestRealAdapterDiscovery();
             Console.WriteLine();

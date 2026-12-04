@@ -30,6 +30,7 @@ namespace NetBond
         readonly AdapterManager mgr;
         readonly object rankGate = new object();
         int rr;
+        public volatile bool Suspended;   // true: do not pin connections to adapters, use normal Windows routing
         public int DirectActive;
         public long DirectTotal;
 
@@ -102,7 +103,12 @@ namespace NetBond
             {
                 Adapter a = cand[(off + i) % n];
                 double w = Math.Max(a.WeightMbps, 0.1);
-                double score = (Thread.VolatileRead(ref a.Active) + 1 + 8.0 * a.Utilization()) / w;
+                int active = Thread.VolatileRead(ref a.Active);
+                double score = (active + 1 + 8.0 * a.Utilization()) / w;
+                // An idle line is always worth using before piling more onto a busy one (long downloads are
+                // few connections; pure weight ratios would put the first several all on the fastest adapter).
+                // Among idle adapters the faster one still goes first.
+                if (active == 0) score -= 1e9;
                 int pos = ordered.Count;
                 while (pos > 0 && score < scores[pos - 1] - 1e-12) pos--; // stable insertion by score
                 ordered.Insert(pos, a);
@@ -154,7 +160,7 @@ namespace NetBond
         {
             List<IPAddress> v4 = new List<IPAddress>();
             foreach (IPAddress ip in ips) if (ip.AddressFamily == AddressFamily.InterNetwork) v4.Add(ip);
-            if (v4.Count == 0 || !ShouldBond(v4[0])) return await ConnectDirect(ips, port);
+            if (Suspended || v4.Count == 0 || !ShouldBond(v4[0])) return await ConnectDirect(ips, port);
 
             List<Adapter> ranked;
             lock (rankGate)

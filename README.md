@@ -24,6 +24,27 @@ least loaded relative to its weight (measured/configured Mbps, current throughpu
 Adapters are auto-detected every 5 s (plug in / unplug is handled), virtual/VPN/Bluetooth adapters are ignored,
 failing adapters are skipped for 30 s, and if every adapter fails Windows' normal routing is used.
 
+## Starting a second copy
+
+Only one NetBond runs per Windows sign-in. If you start another (new version, or by accident) it detects the
+running one and shows a popup (the console build asks `[y/N]`) naming the process, PID, start time and path:
+**Yes** stops the older one and starts this one, **No** leaves the older one running and exits.
+The older one is asked to exit cleanly first (it restores your Windows proxy settings); only if it does not
+react within 8 s (a hung instance, or a build from before this feature) is it stopped forcefully.
+`--replace` skips the question (for scripts and shortcuts). If the older copy runs as administrator or in another
+Windows session it cannot be stopped; you get a message telling you to close it from its tray icon.
+
+## Auto-suspend (on by default)
+
+With fewer than 2 internet connections up (for example Ethernet unplugged) there is nothing to combine, so NetBond
+**suspends itself**: the Windows proxy is restored to its previous settings and new connections use normal Windows
+routing (connections already open keep running). When a second connection comes up it **resumes by itself** and
+re-applies the system proxy if you had it switched on. A change needs two consecutive checks (about 10 s, the
+adapter list is re-scanned every 5 s) so a flapping Wi-Fi does not toggle it; at start-up it decides immediately.
+The tray tooltip says "paused", the status window and `http://127.0.0.1:1080/` show the mode.
+Turn it off with the tray item **Auto-suspend when only one connection**, `autoSuspend=false` in `config.ini`, or
+`--no-auto-suspend`. Your own "Use as Windows system proxy" choice is remembered across suspend/resume.
+
 ## What it cannot do (please read)
 
 * **One connection still uses one adapter.** A single TCP download stays on one line. You get the combined
@@ -55,6 +76,6 @@ The proxy listens on `127.0.0.1` only; other computers cannot use it.
 
 ## Tests
 
-`NetBondCli.exe selftest` runs ~75 checks with no internet or admin rights: weighted distribution, simultaneous
+`NetBondCli.exe selftest` runs ~100 checks with no internet or admin rights: weighted distribution, simultaneous
 bursts, fail-over, refused connections, pinning, HTTP rewriting, 24 MB byte-exact transfer, half-close, speed
-calibration, registry backup/restore and the VPN/LAN guard.
+calibration, registry backup/restore, auto-suspend/resume and the VPN/LAN guard.

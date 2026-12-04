@@ -24,6 +24,7 @@ namespace NetBond
         public bool BypassPrivate = true;     // never force LAN/loopback/link-local traffic onto an adapter
         public bool VpnGuard = true;          // leave traffic alone when Windows routes it via a non-bonded adapter (VPN)
         public bool SystemProxy = false;      // default for "use as Windows system proxy"
+        public bool AutoSuspend = true;       // pause NetBond while fewer than 2 internet connections are up
         public int ConnectTimeoutMs = 8000;
         public string CalibrateUrl = "https://speed.cloudflare.com/__down?bytes=100000000";
         public List<string> Exclude = new List<string>(DefaultExclude);
@@ -67,6 +68,7 @@ namespace NetBond
                         case "bypassprivate": c.BypassPrivate = ParseBool(v); break;
                         case "vpnguard": c.VpnGuard = ParseBool(v); break;
                         case "systemproxy": c.SystemProxy = ParseBool(v); break;
+                        case "autosuspend": c.AutoSuspend = ParseBool(v); break;
                         case "connecttimeoutms":
                             int t;
                             if (int.TryParse(v, out t) && t >= 500 && t <= 120000) c.ConnectTimeoutMs = t;
@@ -126,6 +128,10 @@ namespace NetBond
 
 # Turn the Windows system proxy on automatically at start-up.
 #systemProxy=false
+
+# Pause NetBond while fewer than 2 internet connections are up (nothing to combine): the Windows proxy
+# is restored and traffic uses normal routing. It resumes by itself when a second connection appears.
+#autoSuspend=true
 
 #connectTimeoutMs=8000
 

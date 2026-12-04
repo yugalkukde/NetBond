@@ -98,14 +98,14 @@ namespace NetBond
         }
 
         // The user's on/off preference for the tray toggle (persisted across runs).
-        public static bool? GetPreference()
+        public static bool? GetBoolPref(string name)
         {
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(StateKey))
                 {
                     if (k == null) return null;
-                    object v = k.GetValue("SystemProxy");
+                    object v = k.GetValue(name);
                     if (v is int) return (int)v != 0;
                 }
             }
@@ -113,15 +113,18 @@ namespace NetBond
             return null;
         }
 
-        public static void SetPreference(bool on)
+        public static void SetBoolPref(string name, bool on)
         {
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.CreateSubKey(StateKey))
-                    k.SetValue("SystemProxy", on ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue(name, on ? 1 : 0, RegistryValueKind.DWord);
             }
             catch { }
         }
+
+        public static bool? GetPreference() { return GetBoolPref("SystemProxy"); }
+        public static void SetPreference(bool on) { SetBoolPref("SystemProxy", on); }
     }
 
     static class Autostart
